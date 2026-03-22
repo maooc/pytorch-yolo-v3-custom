@@ -58,6 +58,8 @@ def arg_parse():
     parser.add_argument("--wd", dest="wd", type=float, default=0)
     parser.add_argument("--unfreeze", dest="unfreeze", type=int, default=4,
                         help="Last number of layers to unfreeze for training")
+    parser.add_argument("--amp", dest="amp", action="store_true", default=False,
+                        help="Enable Automatic Mixed Precision (AMP) training")
 
     return parser.parse_args()
 
@@ -226,9 +228,22 @@ optimizer = optim.SGD(filter(lambda p: p.requires_grad, model.parameters()),
 # scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer)
 scheduler = optim.lr_scheduler.ExponentialLR(optimizer, gamma=0.95)
 
+# Initialize AMP
+use_amp = args.amp and torch.cuda.is_available()
+scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+
 # Use CUDA device if availalbe and set to train
 model.to(device)
 model.train()
+
+# Print AMP status
+if use_amp:
+    print("AMP training enabled")
+else:
+    if args.amp and not torch.cuda.is_available():
+        print("AMP requested but CUDA not available, falling back to FP32")
+    else:
+        print("Using FP32 training")
 
 itern = 0
 total_loss = 0
@@ -247,7 +262,8 @@ for step in range(steps):
         optimizer.zero_grad()
 
         with torch.set_grad_enabled(True):
-            output = model(image)
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                output = model(image)
 
         print('...{}'.format(itern), end='')
 
@@ -267,16 +283,22 @@ for step in range(steps):
             print("Inf in output")
             assert False
 
-        loss  = YOLO_loss(ground_truth, output)
+        with torch.cuda.amp.autocast(enabled=use_amp):
+            loss  = YOLO_loss(ground_truth, output)
 
         if loss:
             total_loss += loss
-            loss.backward()
-            optimizer.step()
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
 
         itern += 1
 
     print('lr: ', optimizer.param_groups[0]["lr"])
+    if use_amp:
+        print('AMP enabled: True, AMP scale: {:.4f}'.format(scaler.get_scale()))
+    else:
+        print('AMP enabled: False (using FP32)')
     print("Loss for epoch no: {0}: {1:.4f}\n".format(step, float(total_loss)/iterations))
     writer.add_scalar("Loss/vanilla", float(total_loss)/iterations, step)
 
@@ -346,7 +368,8 @@ for step in range(steps):
         optimizer.zero_grad()
 
         with torch.set_grad_enabled(True):
-            output = model(image)
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                output = model(image)
 
         print('...{}'.format(itern), end='')
 
@@ -366,16 +389,22 @@ for step in range(steps):
             print("Inf in output")
             assert False
 
-        loss  = YOLO_loss(ground_truth, output)
+        with torch.cuda.amp.autocast(enabled=use_amp):
+            loss  = YOLO_loss(ground_truth, output)
         
         if loss:            
             total_loss += loss
-            loss.backward()
-            optimizer.step()
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
  
         itern += 1
 
     print('lr: ', optimizer.param_groups[0]["lr"])
+    if use_amp:
+        print('AMP enabled: True, AMP scale: {:.4f}'.format(scaler.get_scale()))
+    else:
+        print('AMP enabled: False (using FP32)')
     print("Loss for fine-tuning epoch no: {0}: {1:.4f}\n".format(step, float(total_loss)/iterations))
     writer.add_scalar("Loss/vanilla", float(total_loss)/iterations, step)
 
