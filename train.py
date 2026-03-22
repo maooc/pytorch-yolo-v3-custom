@@ -58,6 +58,8 @@ def arg_parse():
     parser.add_argument("--wd", dest="wd", type=float, default=0)
     parser.add_argument("--unfreeze", dest="unfreeze", type=int, default=4,
                         help="Last number of layers to unfreeze for training")
+    parser.add_argument("--amp", dest="amp", action="store_true",
+                        help="Enable Automatic Mixed Precision training")
 
     return parser.parse_args()
 
@@ -230,6 +232,12 @@ scheduler = optim.lr_scheduler.ExponentialLR(optimizer, gamma=0.95)
 model.to(device)
 model.train()
 
+amp_enabled = args.amp and torch.cuda.is_available()
+if args.amp and not torch.cuda.is_available():
+    print("AMP requested but CUDA is not available. Falling back to FP32.")
+scaler = torch.cuda.amp.GradScaler(enabled=amp_enabled)
+print("AMP enabled: {}".format(amp_enabled))
+
 itern = 0
 total_loss = 0
 
@@ -246,7 +254,7 @@ for step in range(steps):
         # Clear gradients from optimizer for next iteration
         optimizer.zero_grad()
 
-        with torch.set_grad_enabled(True):
+        with torch.cuda.amp.autocast(enabled=amp_enabled):
             output = model(image)
 
         print('...{}'.format(itern), end='')
@@ -271,13 +279,16 @@ for step in range(steps):
 
         if loss:
             total_loss += loss
-            loss.backward()
-            optimizer.step()
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
 
         itern += 1
 
     print('lr: ', optimizer.param_groups[0]["lr"])
     print("Loss for epoch no: {0}: {1:.4f}\n".format(step, float(total_loss)/iterations))
+    if amp_enabled:
+        print("AMP scaler scale: {:.1f}".format(scaler.get_scale()))
     writer.add_scalar("Loss/vanilla", float(total_loss)/iterations, step)
 
     # Checkpoint
@@ -345,7 +356,7 @@ for step in range(steps):
         # Clear gradients from optimizer for next iteration
         optimizer.zero_grad()
 
-        with torch.set_grad_enabled(True):
+        with torch.cuda.amp.autocast(enabled=amp_enabled):
             output = model(image)
 
         print('...{}'.format(itern), end='')
@@ -370,13 +381,16 @@ for step in range(steps):
         
         if loss:            
             total_loss += loss
-            loss.backward()
-            optimizer.step()
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
  
         itern += 1
 
     print('lr: ', optimizer.param_groups[0]["lr"])
     print("Loss for fine-tuning epoch no: {0}: {1:.4f}\n".format(step, float(total_loss)/iterations))
+    if amp_enabled:
+        print("AMP scaler scale: {:.1f}".format(scaler.get_scale()))
     writer.add_scalar("Loss/vanilla", float(total_loss)/iterations, step)
 
     # Checkpoint
