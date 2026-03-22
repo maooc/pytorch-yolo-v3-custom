@@ -58,10 +58,16 @@ def arg_parse():
     parser.add_argument("--wd", dest="wd", type=float, default=0)
     parser.add_argument("--unfreeze", dest="unfreeze", type=int, default=4,
                         help="Last number of layers to unfreeze for training")
+    parser.add_argument("--amp", dest="amp", action="store_true",
+                        help="Enable Automatic Mixed Precision (AMP) training")
 
     return parser.parse_args()
 
 args = arg_parse()
+
+# AMP (Automatic Mixed Precision) setup
+use_amp = args.amp and torch.cuda.is_available()
+scaler = torch.cuda.amp.GradScaler() if use_amp else None
 
 #Load the model
 model = Darknet(args.cfgfile, train=True)
@@ -247,36 +253,43 @@ for step in range(steps):
         optimizer.zero_grad()
 
         with torch.set_grad_enabled(True):
-            output = model(image)
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                output = model(image)
 
         print('...{}'.format(itern), end='')
 
         if (torch.isnan(ground_truth).any()):
             print("Nans in Ground_truth")
             assert False
-            
+
         if (torch.isnan(output).any()):
             print("Nans in Output")
             assert False
-            
+
         if (ground_truth == float("inf")).any() or (ground_truth == float("-inf")).any():
             print("Inf in ground truth")
             assert False
-            
+
         if (output == float("inf")).any() or (output == float("-inf")).any():
             print("Inf in output")
             assert False
 
-        loss  = YOLO_loss(ground_truth, output)
+        loss = YOLO_loss(ground_truth, output)
 
         if loss:
             total_loss += loss
-            loss.backward()
-            optimizer.step()
+            if use_amp:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
 
         itern += 1
 
     print('lr: ', optimizer.param_groups[0]["lr"])
+    print("AMP enabled: {0}, Scaler scale: {1:.4f}".format(use_amp, scaler.get_scale() if use_amp else 1.0))
     print("Loss for epoch no: {0}: {1:.4f}\n".format(step, float(total_loss)/iterations))
     writer.add_scalar("Loss/vanilla", float(total_loss)/iterations, step)
 
@@ -341,41 +354,48 @@ for step in range(steps):
         # # Track gradients in backprop
         image = image.to(device)
         ground_truth = ground_truth.to(device)
-        
+
         # Clear gradients from optimizer for next iteration
         optimizer.zero_grad()
 
         with torch.set_grad_enabled(True):
-            output = model(image)
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                output = model(image)
 
         print('...{}'.format(itern), end='')
 
         if (torch.isnan(ground_truth).any()):
             print("Nans in Ground_truth")
             assert False
-            
+
         if (torch.isnan(output).any()):
             print("Nans in Output")
             assert False
-            
+
         if (ground_truth == float("inf")).any() or (ground_truth == float("-inf")).any():
             print("Inf in ground truth")
             assert False
-            
+
         if (output == float("inf")).any() or (output == float("-inf")).any():
             print("Inf in output")
             assert False
 
-        loss  = YOLO_loss(ground_truth, output)
-        
-        if loss:            
+        loss = YOLO_loss(ground_truth, output)
+
+        if loss:
             total_loss += loss
-            loss.backward()
-            optimizer.step()
- 
+            if use_amp:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
+
         itern += 1
 
     print('lr: ', optimizer.param_groups[0]["lr"])
+    print("AMP enabled: {0}, Scaler scale: {1:.4f}".format(use_amp, scaler.get_scale() if use_amp else 1.0))
     print("Loss for fine-tuning epoch no: {0}: {1:.4f}\n".format(step, float(total_loss)/iterations))
     writer.add_scalar("Loss/vanilla", float(total_loss)/iterations, step)
 
